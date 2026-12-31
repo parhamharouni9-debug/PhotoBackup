@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Photos
 import UIKit
 import Network
@@ -38,7 +39,7 @@ final class PhotoUploader: ObservableObject {
             let onWifi = await isOnWiFi()
             if !onWifi {
                 status = "Wi-Fi وصل نیست"
-                generator.notificationOccurred(.warning)
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
                 return
             }
         }
