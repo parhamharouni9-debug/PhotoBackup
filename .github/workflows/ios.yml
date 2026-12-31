@@ -1,0 +1,52 @@
+# Workflow ساخت اپ iOS PhotoBackup روی GitHub Actions
+name: iOS Build
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  build:
+    name: Build PhotoBackup (iOS Simulator)
+    runs-on: macos-15
+
+    steps:
+      # 1) دریافت کد مخزن
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 2) نصب XcodeGen در صورت نبودن
+      - name: Install XcodeGen (if needed)
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          else
+            xcodegen --version
+          fi
+
+      # 3) ساخت PhotoBackup.xcodeproj از project.yml در ریشه‌ی ریپو
+      - name: Generate Xcode project
+        working-directory: PhotoBackup
+        run: xcodegen generate --verbose
+
+      # 4) نمایش نسخه‌ی Xcode و شبیه‌سازهای موجود (برای عیب‌یابی در تب Actions)
+      - name: Show Xcode and simulators
+        run: |
+          xcodebuild -version
+          xcrun simctl list devices available
+
+      # 5) بیلد اپ برای شبیه‌ساز iPhone 16 بدون کدساین
+      - name: Build (iphonesimulator, Debug)
+        working-directory: PhotoBackup
+        run: |
+          set -o pipefail
+          xcodebuild -project PhotoBackup.xcodeproj \
+            -scheme PhotoBackup \
+            -sdk iphonesimulator \
+            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            -configuration Debug \
+            build CODE_SIGNING_ALLOWED=NO
