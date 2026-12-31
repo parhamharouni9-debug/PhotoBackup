@@ -133,6 +133,41 @@ private let apiKey = "YOUR-API-KEY"                   // ← همان API_KEY س
 
 ---
 
+## ۷. ساخت پروژه با XcodeGen
+
+پروژه با [XcodeGen](https://github.com/yonaskolb/XcodeGen) از فایل `project.yml` ساخته می‌شود (نیازی به ساختن دستی target در Xcode نیست).
+
+### نصب XcodeGen
+
+```bash
+# مک
+brew install xcodegen
+
+# ویندوز
+choco install xcodegen
+```
+
+### ساخت پروژه
+
+در پوشه‌ی `PhotoBackup/` (همان‌جا که `project.yml` است):
+
+```bash
+xcodegen generate
+```
+
+خروجی: `PhotoBackup.xcodeproj` ساخته می‌شود که شامل target اپ (`PhotoBackup`)، `Info.plist`، همه‌ی فایل‌های Swift پوشه‌ی `PhotoBackup/` و scheme مشترک `PhotoBackup` است.
+
+نکات `project.yml`:
+- `PRODUCT_BUNDLE_IDENTIFIER`: `com.example.photobackup`
+- `GENERATE_INFOPLIST_FILE`: `NO` و `INFOPLIST_FILE`: `PhotoBackup/Info.plist`
+- `SWIFT_VERSION`: `5.0`، `TARGETED_DEVICE_FAMILY`: `1` (iPhone)
+- `deploymentTarget`: `16.0`
+- بعد از هر تغییر در ساختار فایل‌ها دوباره `xcodegen generate` را اجرا کنید.
+
+سپس `PhotoBackup.xcodeproj` را در Xcode باز کنید، scheme `PhotoBackup` را انتخاب کنید و روی آیفون ۱۳ (یا شبیه‌ساز iOS 16+) اجرا کنید.
+
+---
+
 ## ساختار فایل‌ها
 
 ```
@@ -141,6 +176,7 @@ PhotoBackup/
 ├── ContentView.swift        # صفحه‌ی اصلی، دکمه‌ی شروع، ProgressView
 ├── PhotoUploader.swift      # تبدیل HEIC→JPEG، آپلود، شمارنده‌ها، UserDefaults
 ├── Info.plist               # NSPhotoLibraryUsageDescription و ATS
+├── project.yml              # تنظیمات XcodeGen برای ساخت PhotoBackup.xcodeproj
 ├── server.py                # FastAPI: POST /upload
 └── README.md
 ```

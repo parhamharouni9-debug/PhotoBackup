@@ -1,0 +1,47 @@
+name: PhotoBackup
+
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: 5.0
+
+targets:
+  PhotoBackup:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: PhotoBackup
+        includes:
+          - "*.swift"
+    info:
+      path: PhotoBackup/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.photobackup
+        GENERATE_INFOPLIST_FILE: "NO"
+        INFOPLIST_FILE: PhotoBackup/Info.plist
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+
+schemes:
+  PhotoBackup:
+    shared: true
+    build:
+      targets:
+        PhotoBackup: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
