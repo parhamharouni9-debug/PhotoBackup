@@ -16,22 +16,28 @@ targets:
     platform: iOS
     deploymentTarget: "16.0"
     sources:
-      - path: PhotoBackup
-        includes:
-          - "*.swift"
+      - path: .
+        excludes:
+          - server.py
+          - README.md
+          - project.yml
+          - .gitignore
+          - __pycache__
+          - .git
+          - .github
+          - PhotoBackup.xcodeproj
     info:
-      path: PhotoBackup/Info.plist
+      path: Info.plist
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.photobackup
         GENERATE_INFOPLIST_FILE: "NO"
-        INFOPLIST_FILE: PhotoBackup/Info.plist
+        INFOPLIST_FILE: Info.plist
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
 
 schemes:
   PhotoBackup:
-    shared: true
     build:
       targets:
         PhotoBackup: all
