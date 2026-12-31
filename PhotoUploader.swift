@@ -1,53 +1,60 @@
 import Foundation
 import Photos
 import UIKit
+import Network
+import UserNotifications
+import Combine
 
-// آپلودر عکس‌ها: همه‌ی عکس‌های گالری را یکی‌یکی به سرور شخصی می‌فرستد
 final class PhotoUploader: ObservableObject {
     @Published var status: String = "آماده"
     @Published var progress: Double = 0
-
-    // شمارنده‌ی موفق و ناموفق
     @Published var uploadedSuccess: Int = 0
     @Published var uploadedFailed: Int = 0
+    @Published var isRunning: Bool = false
 
-    // 🔧 این دو مقدار را با سرور خودتان جایگزین کنید
-    private let endpoint = "https://YOUR-DOMAIN/upload"
-    private let apiKey = "YOUR-API-KEY"
-
-    // کلید ذخیره‌ی شناسه‌ی عکس‌های آپلودشده در UserDefaults
     private let uploadedKey = "photobackup.uploaded"
-
-    // جلوگیری از اجرای همزمان
     private var running = false
 
-    // MARK: - شروع بکاپ
+    // MARK: - Start Backup
     @MainActor
-    func start() async {
-        // اگر همین حالا در حال اجراست، دوباره شروع نکن
+    func start(settings: SettingsStore, history: BackupHistoryStore) async {
         guard !running else { return }
         running = true
-        defer { running = false }
+        isRunning = true
+        defer {
+            running = false
+            isRunning = false
+        }
 
-        // ریست شمارنده‌ها برای این اجرا
         uploadedSuccess = 0
         uploadedFailed = 0
         progress = 0
 
-        // ۱) درخواست اجازه‌ی دسترسی به گالری
+        let startDate = Date()
+        let generator = UIImpactFeedbackGenerator(style: .medium)
+        generator.impactOccurred()
+
+        if settings.wifiOnly {
+            let onWifi = await isOnWiFi()
+            if !onWifi {
+                status = "Wi-Fi وصل نیست"
+                generator.notificationOccurred(.warning)
+                return
+            }
+        }
+
         let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         var auth = current
         if current == .notDetermined {
             auth = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         }
 
-        // ۲) اگر اجازه داده نشد، متوقف شو
         guard auth == .authorized || auth == .limited else {
             status = "اجازه‌ی گالری داده نشد"
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
             return
         }
 
-        // ۳) گرفتن همه‌ی عکس‌ها
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: true)]
         let assets = PHAsset.fetchAssets(with: .image, options: options)
@@ -59,16 +66,18 @@ final class PhotoUploader: ObservableObject {
             return
         }
 
-        // ۴) آپلود یکی‌یکی
         var processed = 0
         let session = makeBackgroundSession()
         let uploaded = uploadedIDs()
+        let endpoint = settings.serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let apiKey = settings.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let compression = settings.quality.compression
+        var uploadedBytes: Int64 = 0
 
         for index in 0..<total {
             let asset = assets.object(at: index)
             let id = asset.localIdentifier
 
-            // اگر قبلاً آپلود شده، رد کن
             if uploaded.contains(id) {
                 processed += 1
                 await updateProgress(processed: processed, total: total)
@@ -77,54 +86,98 @@ final class PhotoUploader: ObservableObject {
 
             status = "موفق: \(uploadedSuccess)، ناموفق: \(uploadedFailed)، در حال آپلود \(processed + 1)/\(total)"
 
-            // گرفتن داده‌ی عکس
             guard let data = await imageData(for: asset) else {
-                // نتوانستیم داده را بگیریم → ناموفق
                 uploadedFailed += 1
                 processed += 1
                 await updateProgress(processed: processed, total: total)
                 continue
             }
 
-            // تبدیل HEIC به JPEG (اگر ممکن نباشد داده‌ی اصلی می‌ماند)
-            let (payload, contentType) = convertToJPEG(data)
+            let (payload, contentType) = convertToJPEG(data, quality: compression)
 
-            // آپلود به سرور
             do {
-                try await upload(data: payload, contentType: contentType, assetId: id, session: session)
+                try await upload(data: payload, contentType: contentType, assetId: id, session: session, endpoint: endpoint, apiKey: apiKey)
                 addUploaded(id)
                 uploadedSuccess += 1
+                uploadedBytes += Int64(payload.count)
             } catch {
-                // خطای یک عکس نباید کل فرآیند را متوقف کند؛ ناموفق‌ها در UserDefaults ذخیره نمی‌شوند
                 uploadedFailed += 1
             }
 
             processed += 1
             await updateProgress(processed: processed, total: total)
 
-            // ۱ ثانیه تأخیر بین آپلودها
             if index < total - 1 {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
 
-        // ۵) پایان
         status = "تمام شد ✅ — موفق: \(uploadedSuccess)، ناموفق: \(uploadedFailed)"
-        progress = 1
+        withAnimation(.easeInOut(duration: 0.35)) {
+            progress = 1
+        }
+
+        let duration = Date().timeIntervalSince(startDate)
+        let record = BackupRecord(
+            date: Date(),
+            successCount: uploadedSuccess,
+            failedCount: uploadedFailed,
+            duration: duration,
+            totalBytes: uploadedBytes
+        )
+        history.add(record)
+
+        if uploadedBytes > 0 {
+            settings.addUploadedBytes(uploadedBytes)
+        }
+
+        let feedback = UINotificationFeedbackGenerator()
+        feedback.notificationOccurred(uploadedFailed > 0 ? .error : .success)
+
+        await notifyFinished(success: uploadedSuccess, failed: uploadedFailed)
     }
 
-    // MARK: - تبدیل داده‌ی عکس به JPEG
-    /// داده‌ی عکس را با کیفیت 0.85 به JPEG تبدیل می‌کند.
-    /// اگر تبدیل ممکن نباشد، داده‌ی اصلی و Content-Type مناسب برمی‌گردد.
-    private func convertToJPEG(_ data: Data) -> (Data, String) {
-        if let image = UIImage(data: data), let jpeg = image.jpegData(compressionQuality: 0.85) {
-            return (jpeg, "application/jpeg")
+    // MARK: - Wi-Fi Check
+    private func isOnWiFi() async -> Bool {
+        await withCheckedContinuation { continuation in
+            let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
+            var resumed = false
+            monitor.pathUpdateHandler = { path in
+                guard !resumed else { return }
+                resumed = true
+                monitor.cancel()
+                continuation.resume(returning: path.status == .satisfied)
+            }
+            monitor.start(queue: DispatchQueue.global(qos: .utility))
         }
-        // fallback: حدس Content-Type بر اساس امضای فایل
+    }
+
+    // MARK: - Notification
+    private func notifyFinished(success: Int, failed: Int) async {
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+
+        if settings.authorizationStatus == .notDetermined {
+            _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+        }
+
+        let content = UNMutableNotificationContent()
+        content.title = "بکاپ تمام شد ✅"
+        content.body = "موفق: \(success) — خطا: \(failed)"
+        content.sound = .default
+
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        try? await center.add(request)
+    }
+
+    // MARK: - JPEG Conversion
+    private func convertToJPEG(_ data: Data, quality: CGFloat) -> (Data, String) {
+        if let image = UIImage(data: data), let jpeg = image.jpegData(compressionQuality: quality) {
+            return (jpeg, "image/jpeg")
+        }
         return (data, guessContentType(data))
     }
 
-    /// حدس Content-Type از روی چند بایت اول فایل
     private func guessContentType(_ data: Data) -> String {
         let bytes = [UInt8](data.prefix(12))
         if bytes.count >= 4, bytes[0] == 0x89, bytes[1] == 0x50, bytes[2] == 0x4E, bytes[3] == 0x47 {
@@ -134,7 +187,6 @@ final class PhotoUploader: ObservableObject {
             return "image/jpeg"
         }
         if bytes.count >= 12 {
-            // HEIC/HEIF: در offset 4 کاراکترهای "ftyp" و سپس برند (heic/heix/mif1...)
             let brand = String(bytes: bytes[8..<12], encoding: .ascii) ?? ""
             if brand == "heic" || brand == "heix" || brand == "hevc" || brand == "mif1" || brand == "msf1" {
                 return "image/heic"
@@ -143,7 +195,7 @@ final class PhotoUploader: ObservableObject {
         return "application/octet-stream"
     }
 
-    // MARK: - ساخت سشن پس‌زمینه
+    // MARK: - Background Session
     private func makeBackgroundSession() -> URLSession {
         let config = URLSessionConfiguration.background(withIdentifier: "photobackup.sync")
         config.waitsForConnectivity = true
@@ -152,7 +204,7 @@ final class PhotoUploader: ObservableObject {
         return URLSession(configuration: config)
     }
 
-    // MARK: - گرفتن داده‌ی عکس از گالری
+    // MARK: - Image Data
     private func imageData(for asset: PHAsset) async -> Data? {
         await withCheckedContinuation { continuation in
             let opts = PHImageRequestOptions()
@@ -167,8 +219,8 @@ final class PhotoUploader: ObservableObject {
         }
     }
 
-    // MARK: - ارسال به سرور
-    private func upload(data: Data, contentType: String, assetId: String, session: URLSession) async throws {
+    // MARK: - Upload
+    private func upload(data: Data, contentType: String, assetId: String, session: URLSession, endpoint: String, apiKey: String) async throws {
         guard let url = URL(string: endpoint) else {
             throw URLError(.badURL)
         }
@@ -193,14 +245,13 @@ final class PhotoUploader: ObservableObject {
             throw URLError(.badServerResponse)
         }
 
-        // سرور ممکن است با status 200 و بدنه‌ی {"ok": false, "err": "..."} خطا را گزارش کند
         if let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
            let ok = obj["ok"] as? Bool, ok == false {
             throw URLError(.cannotParseResponse)
         }
     }
 
-    // MARK: - مدیریت لیست آپلودشده‌ها
+    // MARK: - Uploaded IDs
     private func uploadedIDs() -> Set<String> {
         let arr = UserDefaults.standard.stringArray(forKey: uploadedKey) ?? []
         return Set(arr)
@@ -214,9 +265,11 @@ final class PhotoUploader: ObservableObject {
         }
     }
 
-    // MARK: - آپدیت پیشرفت
+    // MARK: - Progress
     @MainActor
     private func updateProgress(processed: Int, total: Int) async {
-        progress = Double(processed) / Double(max(total, 1))
+        withAnimation(.easeInOut(duration: 0.35)) {
+            progress = Double(processed) / Double(max(total, 1))
+        }
     }
 }
